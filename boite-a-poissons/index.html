@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>La Boîte à Poissons</title>
+<script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+<style>
+  html, body { margin: 0; padding: 0; background: #04141f; height: 100%; overflow: hidden; }
+  #game { display: flex; justify-content: center; align-items: center; height: 100%; }
+  canvas { touch-action: none; }
+</style>
+</head>
+<body>
+<div id="game"></div>
+<script>
+const COLS = 5, ROWS = 5, CELL = 72;
+const TANK_X = 60, TANK_Y = 190;
+const WIDTH = 480, HEIGHT = 740;
+const ROUND_TIME = 30;
+
+const SHAPES = {
+  I: { color: 0x4fc3f7, cells: [[0,0],[1,0],[2,0],[3,0]] },
+  O: { color: 0xffd54f, cells: [[0,0],[1,0],[0,1],[1,1]] },
+  T: { color: 0xba68c8, cells: [[1,0],[0,1],[1,1],[2,1]] },
+  L: { color: 0xff8a65, cells: [[0,0],[0,1],[1,1],[2,1]] },
+  S: { color: 0x81c784, cells: [[1,0],[2,0],[0,1],[1,1]] }
+};
+const TYPES = Object.keys(SHAPES);
+
+let grid, piece, placedGraphics, pieceGraphics, pieceZone, tankZone;
+let scoreText, roundText, timerText, messageText;
+let score, round, spawned, placedCount, timeLeft, state;
+let timerEvent, tickEvent, drag;
+
+function makeGrid() {
+  return Array.from({ length: ROWS }, () => Array(COLS).fill(null));
+}
+
+function canPlace(cells, ax, ay) {
+  for (const [cx, cy] of cells) {
+    const gx = ax + cx, gy = ay + cy;
+    if (gx < 0 || gx >= COLS || gy < 0 || gy >= ROWS) return false;
+    if (grid[gy][gx]) return false;
+  }
+  return true;
+}
+
+function rotateCW(cells) {
+  const h = Math.max(...cells.map(c => c[1])) + 1;
+  return cells.map(([x, y]) => [h - 1 - y, x]);
+}
+
+function drawFishCell(g, px, py, color) {
+  g.fillStyle(color, 1);
+  g.fillRoundedRect(px + 3, py + 3, CELL - 6, CELL - 6, 14);
+  g.lineStyle(2, 0x000000, 0.25);
+  g.strokeRoundedRect(px + 3, py + 3, CELL - 6, CELL - 6, 14);
+  g.fillStyle(0xffffff, 1);
+  g.fillCircle(px + CELL * 0.66, py + CELL * 0.42, 6);
+  g.fillStyle(0x102030, 1);
+  g.fillCircle(px + CELL * 0.70, py + CELL * 0.42, 3);
+}
+
+function renderPiece() {
+  pieceGraphics.clear();
+  if (!piece) { pieceZone.setVisible(false); return; }
+  let minX = 99, minY = 99, maxX = -1, maxY = -1;
+  for (const [cx, cy] of piece.cells) {
+    minX = Math.min(minX, cx); minY = Math.min(minY, cy);
+    maxX = Math.max(maxX, cx); maxY = Math.max(maxY, cy);
+    drawFishCell(pieceGraphics, TANK_X + (piece.x + cx) * CELL, TANK_Y + (piece.y + cy) * CELL, SHAPES[piece.type].color);
+  }
+  pieceZone.setVisible(true);
+  pieceZone.setPosition(TANK_X + (piece.x + minX) * CELL + CELL / 2, TANK_Y + (piece.y + minY) * CELL + CELL / 2);
+  pieceZone.setSize((maxX - minX + 1) * CELL, (maxY - minY + 1) * CELL);
+}
+
+function spawnPiece(scene) {
+  const type = TYPES[Math.floor(Math.random() * TYPES.length)];
+  piece = { type, cells: SHAPES[type].cells.map(c => c.slice()), x: 1, y: -1 };
+  spawned++;
+  renderPiece();
+  scene.time.delayedCall(500, () => {
+    if (state === 'playing' && piece && piece.y === -1) movePiece(0, 1);
+  });
+}
+
+function movePiece(dx, dy) {
+  if (!piece || state !== 'playing') return;
+  if (canPlace(piece.cells, piece.x + dx, piece.y + dy)) {
+    piece.x += dx; piece.y += dy;
+    renderPiece();
+  }
+}
+
+function rotatePiece(scene) {
+  if (!piece || state !== 'playing') return;
+  const rotated = rotateCW(piece.cells);
+  const tries = [[piece.x, piece.y], [piece.x - 1, piece.y], [piece.x + 1, piece.y], [piece.x, piece.y - 1]];
+  for (const [ax, ay] of tries) {
+    if (canPlace(rotated, ax, ay)) {
+      piece.cells = rotated; piece.x = ax; piece.y = ay;
+      renderPiece();
+      return;
+    }
+  }
+}
+
+function placePiece(scene) {
+  if (!piece || state !== 'playing') return;
+  const fits = piece.cells.every(([cx, cy]) => piece.y + cy >= 0) && canPlace(piece.cells, piece.x, piece.y);
+  if (!fits) return;
+  for (const [cx, cy] of piece.cells) {
+    const gx = piece.x + cx, gy = piece.y + cy;
+    grid[gy][gx] = SHAPES[piece.type].color;
+    drawFishCell(placedGraphics, TANK_X + gx * CELL, TANK_Y + gy * CELL, grid[gy][gx]);
+  }
+  score += 10;
+  placedCount++;
+  piece = null;
+  updateHUD();
+  spawnPiece(scene);
+}
+
+function updateHUD() {
+  scoreText.setText('Score : ' + score);
+  roundText.setText('Boîte n°' + round);
+  timerText.setText('⏱ ' + timeLeft + ' s');
+}
+
+function startRound(scene) {
+  grid = makeGrid();
+  placedGraphics.clear();
+  spawned = 0;
+  placedCount = 0;
+  timeLeft = ROUND_TIME;
+  if (timerEvent) timerEvent.remove();
+  if (tickEvent) tickEvent.remove();
+  timerEvent = scene.time.delayedCall(ROUND_TIME * 1000, () => endRound(scene));
+  tickEvent = scene.time.addEvent({
+    delay: 1000, loop: true,
+    callback: () => { if (state === 'playing') { timeLeft--; updateHUD(); } }
+  });
+  updateHUD();
+  messageText.setText('');
+  spawnPiece(scene);
+}
+
+function endRound(scene) {
+  if (state !== 'playing') return;
+  if (spawned > 0 && placedCount === spawned) {
+    score *= 2;
+    round++;
+    messageText.setText('Toutes les poissons rentrées ! Score ×2');
+    scene.time.delayedCall(1200, () => { if (state === 'playing') startRound(scene); });
+  } else {
+    gameOver(scene);
+  }
+}
+
+function gameOver(scene) {
+  state = 'over';
+  if (piece) { piece = null; renderPiece(); }
+  messageText.setText('Partie terminée !\nScore final : ' + score + '\nTouchez pour rejouer');
+  messageText.setFontSize(26);
+  scene.input.once('pointerdown', () => scene.scene.restart());
+}
+
+const config = {
+  type: Phaser.AUTO,
+  parent: 'game',
+  width: WIDTH,
+  height: HEIGHT,
+  backgroundColor: '#04141f',
+  scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+  scene: {
+    create: function () {
+      score = 0; round = 1; state = 'playing'; drag = null;
+
+      this.add.text(WIDTH / 2, 24, '🐠 La Boîte à Poissons', { fontSize: '26px', fill: '#aee6ff', fontStyle: 'bold' }).setOrigin(0.5);
+      scoreText = this.add.text(WIDTH / 2, 62, '', { fontSize: '20px', fill: '#ffffff' }).setOrigin(0.5);
+      roundText = this.add.text(WIDTH / 2, 92, '', { fontSize: '18px', fill: '#ffd54f' }).setOrigin(0.5);
+      timerText = this.add.text(WIDTH / 2, 122, '', { fontSize: '20px', fill: '#ff8a65' }).setOrigin(0.5);
+      messageText = this.add.text(WIDTH / 2, 152, '', { fontSize: '16px', fill: '#81c784', align: 'center' }).setOrigin(0.5);
+
+      const water = this.add.graphics();
+      water.fillStyle(0x0b3d5c, 1);
+      water.fillRoundedRect(TANK_X - 8, TANK_Y - 8, COLS * CELL + 16, ROWS * CELL + 16, 16);
+      water.lineStyle(3, 0x4fc3f7, 0.8);
+      water.strokeRoundedRect(TANK_X - 8, TANK_Y - 8, COLS * CELL + 16, ROWS * CELL + 16, 16);
+      water.lineStyle(1, 0xffffff, 0.12);
+      for (let i = 1; i < COLS; i++) {
+        water.lineBetween(TANK_X + i * CELL, TANK_Y, TANK_X + i * CELL, TANK_Y + ROWS * CELL);
+        water.lineBetween(TANK_X, TANK_Y + i * CELL, TANK_X + COLS * CELL, TANK_Y + i * CELL);
+      }
+
+      placedGraphics = this.add.graphics();
+      pieceGraphics = this.add.graphics();
+
+      tankZone = this.add.zone(TANK_X + COLS * CELL / 2, TANK_Y + ROWS * CELL / 2, COLS * CELL, ROWS * CELL)
+        .setInteractive()
+        .on('pointerdown', (pointer) => {
+          if (!piece || state !== 'playing') return;
+          const gx = Math.floor((pointer.x - TANK_X) / CELL);
+          const gy = Math.floor((pointer.y - TANK_Y) / CELL);
+          if (canPlace(piece.cells, gx, gy)) {
+            piece.x = gx; piece.y = gy;
+            renderPiece();
+            placePiece(this);
+          }
+        });
+
+      pieceZone = this.add.zone(0, 0, CELL, CELL)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerdown', (pointer) => {
+          drag = { x0: pointer.x, y0: pointer.y, t: this.time.now, moved: false };
+        })
+        .on('pointermove', (pointer) => {
+          if (!drag || !pointer.isDown || !piece || state !== 'playing') return;
+          if (Math.hypot(pointer.x - drag.x0, pointer.y - drag.y0) > 10) drag.moved = true;
+          if (!drag.moved) return;
+          const ax = Math.floor((pointer.x - TANK_X) / CELL);
+          const ay = Math.floor((pointer.y - TANK_Y) / CELL);
+          if (canPlace(piece.cells, ax, ay)) {
+            piece.x = ax; piece.y = ay;
+            renderPiece();
+          }
+        })
+        .on('pointerup', () => {
+          if (!drag || !piece || state !== 'playing') { drag = null; return; }
+          if (!drag.moved) rotatePiece(this);
+          else placePiece(this);
+          drag = null;
+        });
+
+      this.input.keyboard.on('keydown-LEFT', () => movePiece(-1, 0));
+      this.input.keyboard.on('keydown-RIGHT', () => movePiece(1, 0));
+      this.input.keyboard.on('keydown-DOWN', () => movePiece(0, 1));
+      this.input.keyboard.on('keydown-UP', () => rotatePiece(this));
+      this.input.keyboard.on('keydown-SPACE', () => placePiece(this));
+
+      this.add.text(WIDTH / 2, TANK_Y + ROWS * CELL + 40,
+        '🖱 Glisser le poisson pour le placer\n👆 Clic sur le poisson = rotation horaire\n⌨️ Flèches + Espace sur PC',
+        { fontSize: '15px', fill: '#7fb8d4', align: 'center' }).setOrigin(0.5, 0);
+
+      startRound(this);
+    }
+  }
+};
+new Phaser.Game(config);
+</script>
+</body>
+</html>
